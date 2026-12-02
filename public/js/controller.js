@@ -55,6 +55,11 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
   let zonePreviewImg = null;
   let liveAiTimer = null;
   let liveAiBusy = false;
+  let liveZoom = 1;
+  let livePanX = 0;
+  let livePanY = 0;
+  let liveRotDeg = Number(localStorage.getItem("hs_live_rot") || 0) % 360;
+  let liveFullscreen = false;
 
   // Jump straight to Events when user taps a Push notification while app is open
   const onSwMessage = (ev) => {
@@ -578,6 +583,11 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
     const torchBtn = contentEl.querySelector("#btn-remote-torch");
     const sirenBtn = contentEl.querySelector("#btn-remote-siren");
     const stealthBtn = contentEl.querySelector("#btn-remote-stealth");
+    const fsTalkBtn = contentEl.querySelector("#btn-fs-talk");
+    const fsTorchBtn = contentEl.querySelector("#btn-fs-torch");
+
+    if (fsTalkBtn) fsTalkBtn.classList.toggle("active", talkActive);
+    if (fsTorchBtn) fsTorchBtn.classList.toggle("active", Boolean(cameraStatus.torchOn));
 
     if (startBtn) {
       startBtn.textContent = liveActive ? "⏹️ Ferma Live" : "▶️ Avvia Diretta";
@@ -611,15 +621,28 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
   function renderLiveTab() {
     contentEl.innerHTML = `
       <div class="card live-card">
-        <div class="live-stage">
-          <video id="live-video" autoplay playsinline></video>
-          <img id="live-img" alt="" style="display:none;" />
-          <canvas id="live-face-canvas" class="live-face-canvas"></canvas>
+        <div class="live-stage" id="live-stage">
+          <div class="live-viewport" id="live-viewport">
+            <video id="live-video" autoplay playsinline></video>
+            <img id="live-img" alt="" style="display:none;" />
+            <canvas id="live-face-canvas" class="live-face-canvas"></canvas>
+          </div>
+          <div class="live-flash-fx" id="live-flash-fx"></div>
           <div class="live-overlay-badge" id="live-status">
             ${cameraStatus.online ? "Avvio diretta automatico..." : "In attesa che lo Xiaomi sia online"}
           </div>
           <div class="live-face-pill" id="live-face-pill">
             ${isModelsLoaded() ? "🧠 AI Volti attiva" : "🧠 Caricamento AI Volti..."}
+          </div>
+          <div class="live-toolbar" id="live-toolbar">
+            <button class="live-tool-btn" id="btn-zoom-out" title="Riduci zoom">➖</button>
+            <button class="live-tool-btn" id="btn-zoom-reset" title="Reset zoom">1.0x</button>
+            <button class="live-tool-btn" id="btn-zoom-in" title="Aumenta zoom">➕</button>
+            <button class="live-tool-btn" id="btn-quick-snap" title="Scatta foto al volo">📸</button>
+            <button class="live-tool-btn" id="btn-live-rotate" title="Ruota video 90°">🔄</button>
+            <button class="live-tool-btn fs-only" id="btn-fs-talk" title="Parla">🎙️</button>
+            <button class="live-tool-btn fs-only" id="btn-fs-torch" title="Flash">🔦</button>
+            <button class="live-tool-btn" id="btn-live-fs" title="Tutto schermo">⛶</button>
           </div>
         </div>
         <div class="btn-grid">
@@ -634,8 +657,192 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
       </div>
     `;
 
+    const stageEl = contentEl.querySelector("#live-stage");
+    const viewportEl = contentEl.querySelector("#live-viewport");
+    const flashFxEl = contentEl.querySelector("#live-flash-fx");
+    const zoomResetBtn = contentEl.querySelector("#btn-zoom-reset");
+    const fsBtn = contentEl.querySelector("#btn-live-fs");
     const videoEl = contentEl.querySelector("#live-video");
     const muteBtn = contentEl.querySelector("#btn-mute-audio");
+
+    function applyLiveTransform() {
+      if (!viewportEl || !stageEl) return;
+      const maxX = Math.max(0, ((liveZoom - 1) * stageEl.clientWidth) / 2);
+      const maxY = Math.max(0, ((liveZoom - 1) * stageEl.clientHeight) / 2);
+      livePanX = Math.max(-maxX, Math.min(maxX, livePanX));
+      livePanY = Math.max(-maxY, Math.min(maxY, livePanY));
+      if (liveZoom <= 1.01) {
+        liveZoom = 1;
+        livePanX = 0;
+        livePanY = 0;
+      }
+      viewportEl.style.transform = `translate(${livePanX}px, ${livePanY}px) scale(${liveZoom}) rotate(${liveRotDeg}deg)`;
+      if (zoomResetBtn) {
+        zoomResetBtn.textContent = `${liveZoom.toFixed(1)}x`;
+        zoomResetBtn.classList.toggle("active", liveZoom > 1.01);
+      }
+    }
+
+    function setZoom(next) {
+      liveZoom = Math.max(1, Math.min(4, Math.round(next * 10) / 10));
+      applyLiveTransform();
+    }
+
+    function triggerQuickSnap() {
+      if (!cameraStatus.online) return toast("La telecamera è offline");
+      rt.send({ type: "cmd", action: "snapshot" });
+      if (flashFxEl) {
+        flashFxEl.classList.add("show");
+        setTimeout(() => flashFxEl.classList.remove("show"), 80);
+      }
+      toast("📸 Foto salvata negli Eventi!");
+    }
+
+    function setFullscreen(enable) {
+      liveFullscreen = enable;
+      stageEl.classList.toggle("is-fullscreen", enable);
+      document.body.style.overflow = enable ? "hidden" : "";
+      if (fsBtn) fsBtn.textContent = enable ? "✕" : "⛶";
+      if (enable) {
+        try {
+          if (stageEl.requestFullscreen) stageEl.requestFullscreen().catch(() => {});
+        } catch {}
+      } else {
+        try {
+          if (document.fullscreenElement && document.exitFullscreen) {
+            document.exitFullscreen().catch(() => {});
+          }
+        } catch {}
+      }
+      setTimeout(applyLiveTransform, 60);
+    }
+
+    document.onfullscreenchange = () => {
+      if (!document.fullscreenElement && liveFullscreen && stageEl.isConnected) {
+        liveFullscreen = false;
+        stageEl.classList.remove("is-fullscreen");
+        document.body.style.overflow = "";
+        if (fsBtn) fsBtn.textContent = "⛶";
+        applyLiveTransform();
+      }
+    };
+
+    // Toolbar buttons (stop propagation so tapping buttons doesn't trigger drag/double-tap)
+    const toolbar = contentEl.querySelector("#live-toolbar");
+    toolbar.addEventListener("pointerdown", (e) => e.stopPropagation());
+    toolbar.addEventListener("touchstart", (e) => e.stopPropagation(), { passive: true });
+
+    contentEl.querySelector("#btn-zoom-in").onclick = () => setZoom(liveZoom + 0.5);
+    contentEl.querySelector("#btn-zoom-out").onclick = () => setZoom(liveZoom - 0.5);
+    zoomResetBtn.onclick = () => {
+      liveZoom = 1;
+      livePanX = 0;
+      livePanY = 0;
+      applyLiveTransform();
+    };
+    contentEl.querySelector("#btn-quick-snap").onclick = triggerQuickSnap;
+    contentEl.querySelector("#btn-live-rotate").onclick = () => {
+      liveRotDeg = (liveRotDeg + 90) % 360;
+      localStorage.setItem("hs_live_rot", String(liveRotDeg));
+      applyLiveTransform();
+      toast(`Rotazione video: ${liveRotDeg}°`);
+    };
+    fsBtn.onclick = () => setFullscreen(!liveFullscreen);
+    contentEl.querySelector("#btn-fs-talk").onclick = () => toggleTalk();
+    contentEl.querySelector("#btn-fs-torch").onclick = () =>
+      rt.send({ type: "cmd", action: "torch", value: !cameraStatus.torchOn });
+
+    // Mouse wheel zoom (PC)
+    stageEl.addEventListener(
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        setZoom(liveZoom + (e.deltaY < 0 ? 0.3 : -0.3));
+      },
+      { passive: false }
+    );
+
+    // Touch pinch-to-zoom + 1-finger pan + double-tap zoom
+    let pinchStartDist = 0;
+    let pinchStartZoom = 1;
+    let dragActive = false;
+    let dragStartX = 0;
+    let dragStartY = 0;
+    let panStartX = 0;
+    let panStartY = 0;
+    let lastTapAt = 0;
+
+    stageEl.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length === 2) {
+          dragActive = false;
+          const dx = e.touches[0].clientX - e.touches[1].clientX;
+          const dy = e.touches[0].clientY - e.touches[1].clientY;
+          pinchStartDist = Math.hypot(dx, dy);
+          pinchStartZoom = liveZoom;
+        } else if (e.touches.length === 1) {
+          const now = Date.now();
+          if (now - lastTapAt < 280) {
+            setZoom(liveZoom > 1.2 ? 1 : 2.5);
+            lastTapAt = 0;
+            return;
+          }
+          lastTapAt = now;
+          if (liveZoom > 1.01) {
+            dragActive = true;
+            dragStartX = e.touches[0].clientX;
+            dragStartY = e.touches[0].clientY;
+            panStartX = livePanX;
+            panStartY = livePanY;
+          }
+        }
+      },
+      { passive: true }
+    );
+
+    stageEl.addEventListener(
+      "touchmove",
+      (e) => {
+        if (e.touches.length === 2 && pinchStartDist > 0) {
+          e.preventDefault();
+          const dx = e.touches[0].clientX - e.touches[1].clientX;
+          const dy = e.touches[0].clientY - e.touches[1].clientY;
+          const dist = Math.hypot(dx, dy);
+          setZoom(pinchStartZoom * (dist / pinchStartDist));
+        } else if (e.touches.length === 1 && dragActive) {
+          e.preventDefault();
+          livePanX = panStartX + (e.touches[0].clientX - dragStartX);
+          livePanY = panStartY + (e.touches[0].clientY - dragStartY);
+          applyLiveTransform();
+        }
+      },
+      { passive: false }
+    );
+
+    stageEl.addEventListener("touchend", () => {
+      dragActive = false;
+      pinchStartDist = 0;
+    });
+
+    // Mouse drag pan when zoomed on PC
+    stageEl.addEventListener("mousedown", (e) => {
+      if (liveZoom <= 1.01) return;
+      dragActive = true;
+      dragStartX = e.clientX;
+      dragStartY = e.clientY;
+      panStartX = livePanX;
+      panStartY = livePanY;
+    });
+    window.addEventListener("mousemove", (e) => {
+      if (!dragActive || !stageEl.isConnected) return;
+      livePanX = panStartX + (e.clientX - dragStartX);
+      livePanY = panStartY + (e.clientY - dragStartY);
+      applyLiveTransform();
+    });
+    window.addEventListener("mouseup", () => {
+      dragActive = false;
+    });
 
     contentEl.querySelector("#btn-live-toggle").onclick = () => {
       if (liveActive) {
@@ -652,10 +859,7 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
       videoEl.muted = liveMuted;
       muteBtn.textContent = liveMuted ? "🔇 Audio Mutato" : "🔊 Audio Live";
     };
-    contentEl.querySelector("#btn-remote-snap").onclick = () => {
-      rt.send({ type: "cmd", action: "snapshot" });
-      toast("Scatto inviato alla telecamera...");
-    };
+    contentEl.querySelector("#btn-remote-snap").onclick = triggerQuickSnap;
     contentEl.querySelector("#btn-remote-torch").onclick = () =>
       rt.send({ type: "cmd", action: "torch", value: !cameraStatus.torchOn });
     contentEl.querySelector("#btn-remote-siren").onclick = () =>
@@ -665,6 +869,7 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
       toast("Cambio fotocamera...");
     };
 
+    applyLiveTransform();
     updateLiveControlsState();
     maybeAutoStartLive();
   }
@@ -1225,6 +1430,7 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
   }
 
   function cleanup() {
+    document.body.style.overflow = "";
     document.removeEventListener("pointerdown", unlockAudio);
     navigator.serviceWorker?.removeEventListener?.("message", onSwMessage);
     stopLive();
