@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: home-sentinel
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_OPTIONS
+        value: --max-old-space-size=384
+      - key: GOOGLE_CLIENT_ID
+        value: 719441435677-4356umd964s6scm62npog4j846f89ev5.apps.googleusercontent.com
+      - key: ALLOWED_EMAILS
+        sync: false
+      - key: CAMERA_PIN
+        sync: false

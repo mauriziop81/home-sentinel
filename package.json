@@ -1,0 +1,22 @@
+{
+  "name": "home-sentinel",
+  "version": "1.0.0",
+  "description": "Videosorveglianza AI PWA professionale (Camera Xiaomi + Controller Android/iPhone)",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "start": "node server/index.js"
+  },
+  "dependencies": {
+    "@tensorflow/tfjs": "^4.22.0",
+    "@tensorflow/tfjs-backend-wasm": "^4.22.0",
+    "@vladmandic/face-api": "^1.7.15",
+    "express": "^4.21.2",
+    "google-auth-library": "^11.3.4",
+    "jpeg-js": "^0.4.4",
+    "web-push": "^3.6.7",
+    "ws": "^8.18.0"
+  }
+}

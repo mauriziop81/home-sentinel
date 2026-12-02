@@ -1,0 +1,18 @@
+{
+  "name": "Home Sentinel — Videosorveglianza AI",
+  "short_name": "Home Sentinel",
+  "description": "Sistema di videosorveglianza AI con riconoscimento facciale, audio bidirezionale e controllo remoto.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#07090f",
+  "theme_color": "#07090f",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
