@@ -112,8 +112,97 @@ function loadState() {
   }
 }
 
+let cameraSocket = null;
+const controllerSockets = new Map(); // clientId -> ws
+let vaultBackupTimer = null;
+const pendingMediaFetches = new Map(); // filename -> Array<{ resolve, reject, timer }>
+
+function buildVaultSnapshot() {
+  return {
+    config: state.config,
+    faces: state.faces,
+    events: state.events,
+    pushSubscriptions: state.pushSubscriptions,
+    vapid: state.vapid,
+    allowedEmails: state.allowedEmails,
+  };
+}
+
+function scheduleVaultBackup() {
+  if (!cameraSocket || cameraSocket.readyState !== 1) return;
+  clearTimeout(vaultBackupTimer);
+  vaultBackupTimer = setTimeout(() => {
+    if (cameraSocket && cameraSocket.readyState === 1) {
+      sendToCamera({ type: "vault_backup", state: buildVaultSnapshot() });
+    }
+  }, 600);
+}
+
 function saveState(st = state) {
   fs.writeFileSync(STATE_PATH, JSON.stringify(st, null, 2), "utf-8");
+  scheduleVaultBackup();
+}
+
+function signMediaFilename(filename) {
+  const safe = path.basename(String(filename || ""));
+  return crypto
+    .createHmac("sha256", state.pinHash || "home-sentinel")
+    .update(`media:${safe}`)
+    .digest("hex")
+    .slice(0, 24);
+}
+
+function verifyMediaSig(filename, sig) {
+  if (!filename || !sig) return false;
+  const expected = signMediaFilename(filename);
+  return String(sig) === expected;
+}
+
+function fetchMediaFromCamera(safeName) {
+  if (!cameraSocket || cameraSocket.readyState !== 1) {
+    return Promise.resolve(false);
+  }
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      const list = pendingMediaFetches.get(safeName) || [];
+      pendingMediaFetches.set(
+        safeName,
+        list.filter((w) => w.resolve !== resolve)
+      );
+      resolve(false);
+    }, 12000);
+
+    const existing = pendingMediaFetches.get(safeName);
+    if (existing && existing.length > 0) {
+      existing.push({ resolve, timer });
+      return;
+    }
+    pendingMediaFetches.set(safeName, [{ resolve, timer }]);
+    sendToCamera({ type: "vault_fetch_media", filename: safeName });
+  });
+}
+
+function resolvePendingMediaFetch(safeName, ok) {
+  const waiters = pendingMediaFetches.get(safeName) || [];
+  pendingMediaFetches.delete(safeName);
+  for (const w of waiters) {
+    clearTimeout(w.timer);
+    w.resolve(ok);
+  }
+}
+
+function setupWebPush() {
+  try {
+    if (state.vapid?.publicKey && state.vapid?.privateKey) {
+      webpush.setVapidDetails(
+        "mailto:sentinel@home.local",
+        state.vapid.publicKey,
+        state.vapid.privateKey
+      );
+    }
+  } catch (err) {
+    console.warn("VAPID setup warning:", err.message);
+  }
 }
 
 const state = loadState();
@@ -179,20 +268,9 @@ function recordLoginFailure(ip) {
   }
 }
 
-try {
-  webpush.setVapidDetails(
-    "mailto:sentinel@home.local",
-    state.vapid.publicKey,
-    state.vapid.privateKey
-  );
-} catch (err) {
-  console.warn("VAPID setup warning:", err.message);
-}
+setupWebPush();
 
 // --- Camera Live Runtime State ---
-let cameraSocket = null;
-const controllerSockets = new Map(); // clientId -> ws
-
 let cameraStatus = {
   online: false,
   lastSeen: null,
@@ -227,9 +305,9 @@ function broadcastAll(payload) {
   sendToCamera(payload);
 }
 
-async function sendWebPush(title, body, data = {}) {
+async function sendWebPush(title, body, data = {}, image = null) {
   if (!state.pushSubscriptions.length) return;
-  const payload = JSON.stringify({ title, body, data });
+  const payload = JSON.stringify({ title, body, image, data });
   const dead = [];
   await Promise.all(
     state.pushSubscriptions.map(async (sub, idx) => {
@@ -271,13 +349,19 @@ function pruneOldEvents() {
 }
 
 function deleteEventMedia(ev) {
+  const removed = [];
   for (const field of ["photoFile", "clipFile"]) {
     if (ev[field]) {
-      const fp = path.join(MEDIA_DIR, path.basename(ev[field]));
+      const safe = path.basename(ev[field]);
+      removed.push(safe);
+      const fp = path.join(MEDIA_DIR, safe);
       if (fs.existsSync(fp)) {
         try { fs.unlinkSync(fp); } catch {}
       }
     }
+  }
+  if (removed.length) {
+    sendToCamera({ type: "vault_delete_media", files: removed });
   }
 }
 
@@ -455,12 +539,43 @@ app.put("/api/auth/pin", requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
-// --- Media Serving (Auth protected) ---
-app.get("/media/:filename", requireAuth, (req, res) => {
+// --- Media Serving (Controller auth OR signed Push notification link; auto-fetches from Xiaomi Vault if Render restarted!) ---
+app.get("/media/:filename", async (req, res) => {
   const safeName = path.basename(req.params.filename);
+  const token = extractToken(req);
+  const session = getSession(token);
+  const sigOk = verifyMediaSig(safeName, req.query?.sig);
+  if ((!session || session.role !== "controller") && !sigOk) {
+    return res.status(401).json({ error: "Autenticazione richiesta" });
+  }
+
   const fullPath = path.join(MEDIA_DIR, safeName);
-  if (!fs.existsSync(fullPath)) return res.status(404).end();
+  if (!fs.existsSync(fullPath)) {
+    const fetched = await fetchMediaFromCamera(safeName);
+    if (!fetched || !fs.existsSync(fullPath)) {
+      return res.status(404).end();
+    }
+  }
+  res.setHeader("Cache-Control", "private, max-age=604800");
   res.sendFile(fullPath);
+});
+
+// --- Xiaomi Vault On-Demand Media Upload ---
+app.post("/api/vault/media/:filename", requireAnyAuth, (req, res) => {
+  const safeName = path.basename(req.params.filename);
+  const b64 = String(req.body?.dataBase64 || "");
+  if (!safeName || !b64) {
+    resolvePendingMediaFetch(safeName, false);
+    return res.status(400).json({ error: "Dati media mancanti" });
+  }
+  try {
+    fs.writeFileSync(path.join(MEDIA_DIR, safeName), Buffer.from(b64, "base64"));
+    resolvePendingMediaFetch(safeName, true);
+    res.json({ ok: true });
+  } catch (err) {
+    resolvePendingMediaFetch(safeName, false);
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // --- Bootstrap ---
@@ -537,6 +652,9 @@ app.post("/api/faces", requireAuth, (req, res) => {
   }
 
   const avatarFile = avatarDataUrl ? saveBase64Media(avatarDataUrl, "face", "jpg") : null;
+  if (avatarFile && avatarDataUrl) {
+    sendToCamera({ type: "vault_save_media", filename: avatarFile, dataUrl: avatarDataUrl });
+  }
   const face = {
     id: crypto.randomUUID(),
     name: cleanName,
@@ -641,7 +759,10 @@ app.post("/api/events", requireAnyAuth, async (req, res) => {
         : type === "audio"
           ? "🔊 Rumore anomalo rilevato"
           : "👁️ Movimento rilevato";
-    sendWebPush(title, `${label} — ${state.config.cameraName}`, { eventId: ev.id });
+    const imageUrl = photoFile
+      ? `/media/${encodeURIComponent(photoFile)}?sig=${signMediaFilename(photoFile)}`
+      : null;
+    sendWebPush(title, `${label} — ${state.config.cameraName}`, { eventId: ev.id, photoFile }, imageUrl);
   }
 
   res.json({ ok: true, event: ev });
@@ -731,8 +852,18 @@ wss.on("connection", (ws, req) => {
     cameraSocket = ws;
     cameraStatus = { ...cameraStatus, online: true, lastSeen: Date.now() };
     broadcastToControllers({ type: "camera_status", status: cameraStatus });
-    ws.send(JSON.stringify({ type: "config_updated", config: state.config }));
-    ws.send(JSON.stringify({ type: "faces_updated", faces: state.faces }));
+    const isFreshBoot =
+      state.faces.length === 0 &&
+      state.events.length === 0 &&
+      state.pushSubscriptions.length === 0;
+    if (isFreshBoot) {
+      // Ask Xiaomi local vault to restore saved faces, events, config & push subscriptions after Render restart
+      ws.send(JSON.stringify({ type: "vault_request_restore" }));
+    } else {
+      ws.send(JSON.stringify({ type: "config_updated", config: state.config }));
+      ws.send(JSON.stringify({ type: "faces_updated", faces: state.faces }));
+      ws.send(JSON.stringify({ type: "vault_backup", state: buildVaultSnapshot() }));
+    }
   } else {
     controllerSockets.set(clientId, ws);
     ws.send(JSON.stringify({ type: "welcome", clientId, cameraStatus }));
@@ -761,6 +892,43 @@ wss.on("connection", (ws, req) => {
         if (target.readyState === 1) target.send(JSON.stringify(msg));
       } else if (msg.type === "zone_preview" || msg.type === "live_frame" || msg.type === "live_audio") {
         broadcastToControllers(msg);
+      } else if (msg.type === "vault_media_missing" && msg.filename) {
+        resolvePendingMediaFetch(path.basename(String(msg.filename)), false);
+      } else if (msg.type === "vault_restore" && msg.state) {
+        const v = msg.state;
+        const isFresh =
+          state.faces.length === 0 &&
+          state.events.length === 0 &&
+          state.pushSubscriptions.length === 0;
+        if (isFresh) {
+          if (v.config) {
+            state.config = {
+              ...state.config,
+              ...v.config,
+              schedule: { ...state.config.schedule, ...(v.config.schedule || {}) },
+            };
+          }
+          if (Array.isArray(v.faces)) state.faces = v.faces;
+          if (Array.isArray(v.events)) state.events = v.events;
+          if (Array.isArray(v.pushSubscriptions)) state.pushSubscriptions = v.pushSubscriptions;
+          if (v.vapid?.publicKey && v.vapid?.privateKey && !process.env.VAPID_PRIVATE_KEY) {
+            state.vapid = v.vapid;
+            setupWebPush();
+          }
+          if (Array.isArray(v.allowedEmails) && v.allowedEmails.length) {
+            state.allowedEmails = Array.from(
+              new Set([...state.allowedEmails, ...v.allowedEmails])
+            );
+          }
+          fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 2), "utf-8");
+          console.log(
+            `Vault ripristinato dallo Xiaomi: ${state.faces.length} volti, ${state.events.length} eventi, ${state.pushSubscriptions.length} push`
+          );
+        }
+        ws.send(JSON.stringify({ type: "config_updated", config: state.config }));
+        ws.send(JSON.stringify({ type: "faces_updated", faces: state.faces }));
+        broadcastToControllers({ type: "config_updated", config: state.config });
+        broadcastToControllers({ type: "faces_updated", faces: state.faces });
       }
     } else {
       // Controller -> Camera commands & streaming signaling

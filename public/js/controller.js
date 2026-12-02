@@ -39,7 +39,8 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
   const googleEnabled = Boolean(initialData.googleEnabled);
   const vapidPublicKey = initialData.vapidPublicKey;
 
-  let activeTab = "live";
+  const initialTab = new URLSearchParams(location.search).get("tab") === "events" ? "events" : "live";
+  let activeTab = initialTab;
   let eventFilter = "all";
   let pc = null;
   let liveActive = false;
@@ -54,6 +55,17 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
   let zonePreviewImg = null;
   let liveAiTimer = null;
   let liveAiBusy = false;
+
+  // Jump straight to Events when user taps a Push notification while app is open
+  const onSwMessage = (ev) => {
+    if (ev.data?.type === "open_events") {
+      activeTab = "events";
+      if (liveActive) stopLive();
+      container.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x.dataset.tab === "events"));
+      renderTab();
+    }
+  };
+  navigator.serviceWorker?.addEventListener?.("message", onSwMessage);
 
   // Unlock browser Web Audio on first tap/click anywhere
   const unlockAudio = () => {
@@ -95,8 +107,8 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
       <div class="mode-hint" id="mode-hint"></div>
 
       <nav class="tabs">
-        <button class="tab active" data-tab="live">📹 Live</button>
-        <button class="tab" data-tab="events">🕒 Eventi <span class="tab-count" id="events-count">${events.length}</span></button>
+        <button class="tab ${activeTab === "live" ? "active" : ""}" data-tab="live">📹 Live</button>
+        <button class="tab ${activeTab === "events" ? "active" : ""}" data-tab="events">🕒 Eventi <span class="tab-count" id="events-count">${events.length}</span></button>
         <button class="tab" data-tab="faces">👤 Volti (<span id="faces-count">${faces.length}</span>)</button>
         <button class="tab" data-tab="config">⚙️ Config</button>
       </nav>
@@ -1214,6 +1226,7 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
 
   function cleanup() {
     document.removeEventListener("pointerdown", unlockAudio);
+    navigator.serviceWorker?.removeEventListener?.("message", onSwMessage);
     stopLive();
     rt.close();
   }
