@@ -212,7 +212,11 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
           ? ` • ${cameraStatus.charging ? "⚡" : "🔋"}${cameraStatus.batteryPct}%`
           : "";
       const temp = cameraStatus.tempC ? ` • ${cameraStatus.tempC}°C` : "";
-      const kind = cameraStatus.nativeApp ? " • App Nativa" : "";
+      const kind = cameraStatus.standby
+        ? " • 💤 Standby (camera spenta)"
+        : cameraStatus.nativeApp
+          ? " • App Nativa"
+          : "";
       const ai = cameraStatus.aiReady ? " • AI OK" : " • AI...";
       healthLine.innerHTML = `<span class="dot dot-live"></span> Online${kind}${bat}${temp}${ai}`;
     } else {
