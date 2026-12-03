@@ -60,6 +60,143 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
   let livePanY = 0;
   let liveRotDeg = Number(localStorage.getItem("hs_live_rot") || 0) % 360;
   let liveFullscreen = false;
+  let outdoorWeather = null;
+  let outdoorLoading = false;
+
+  function getSavedWeatherLoc() {
+    try {
+      const raw = JSON.parse(localStorage.getItem("hs_weather_loc") || "null");
+      if (raw && typeof raw.lat === "number" && typeof raw.lon === "number") return raw;
+    } catch {}
+    return null;
+  }
+
+  function weatherCodeLabel(code) {
+    if (code === 0) return "☀️ Sereno";
+    if (code <= 3) return "⛅ Parz. nuvoloso";
+    if (code <= 48) return "🌫️ Nebbia";
+    if (code <= 67) return "🌧️ Pioggia";
+    if (code <= 77) return "❄️ Neve";
+    if (code <= 82) return "🌦️ Rovesci";
+    if (code >= 95) return "⛈️ Temporale";
+    return "☁️ Nuvoloso";
+  }
+
+  async function fetchOutdoorWeather(force = false) {
+    const loc = getSavedWeatherLoc();
+    if (!loc) return;
+    if (!force && outdoorWeather && Date.now() - outdoorWeather.fetchedAt < 10 * 60_000) return;
+    if (outdoorLoading) return;
+    outdoorLoading = true;
+    try {
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.lon}&current=temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m,surface_pressure&timezone=auto`;
+      const res = await fetch(url);
+      const data = await res.json();
+      if (data?.current) {
+        outdoorWeather = {
+          city: loc.city || "Esterno",
+          temp: data.current.temperature_2m,
+          humidity: data.current.relative_humidity_2m,
+          wind: data.current.wind_speed_10m,
+          code: data.current.weather_code,
+          fetchedAt: Date.now(),
+        };
+        if (activeTab === "live") updateSensorsWidget();
+      }
+    } catch {
+    } finally {
+      outdoorLoading = false;
+    }
+  }
+
+  function renderPressureSparkline(history = []) {
+    if (!Array.isArray(history) || history.length < 2) {
+      return `<div class="sensor-sub" style="margin-top:6px;">Raccolta storico barometro in corso...</div>`;
+    }
+    const vals = history.map((h) => Number(h.p)).filter((n) => Number.isFinite(n));
+    if (vals.length < 2) return "";
+    const min = Math.min(...vals) - 0.5;
+    const max = Math.max(...vals) + 0.5;
+    const span = Math.max(1, max - min);
+    const W = 260;
+    const H = 42;
+    const pts = vals
+      .map((v, i) => {
+        const x = (i / (vals.length - 1)) * (W - 8) + 4;
+        const y = H - 4 - ((v - min) / span) * (H - 8);
+        return `${x.toFixed(1)},${y.toFixed(1)}`;
+      })
+      .join(" ");
+    return `
+      <svg class="pressure-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+        <polyline fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" points="${pts}" />
+      </svg>
+    `;
+  }
+
+  function updateSensorsWidget() {
+    const box = contentEl?.querySelector("#sensors-widget");
+    if (!box) return;
+    const s = cameraStatus.sensors || {};
+    const p = typeof s.pressureHpa === "number" ? s.pressureHpa : null;
+    const delta = typeof s.pressureDelta3h === "number" ? s.pressureDelta3h : 0;
+    const trendTxt =
+      s.pressureTrend === "rising"
+        ? `☀️ In aumento (+${Math.abs(delta).toFixed(1)} hPa)`
+        : s.pressureTrend === "falling"
+          ? `🌧️ In calo (-${Math.abs(delta).toFixed(1)} hPa)`
+          : `⛅ Stabile (${delta >= 0 ? "+" : ""}${delta.toFixed(1)} hPa)`;
+
+    const lux = typeof s.lux === "number" ? s.lux : null;
+    let luxTxt = "In attesa sensore...";
+    if (lux !== null) {
+      if (lux < 5) luxTxt = "🌑 Buio";
+      else if (lux < 45) luxTxt = "🌘 Penombra";
+      else if (lux < 250) luxTxt = "💡 Luce accesa / Giorno";
+      else luxTxt = "☀️ Molto luminoso";
+    }
+
+    const batTxt =
+      cameraStatus.batteryPct !== null && cameraStatus.batteryPct !== undefined
+        ? `${cameraStatus.charging ? "⚡" : "🔋"} ${cameraStatus.batteryPct}%`
+        : "--";
+    const devTempTxt = cameraStatus.tempC ? `Batteria Xiaomi: ${cameraStatus.tempC}°C` : "In attesa dati...";
+
+    const loc = getSavedWeatherLoc();
+    const outHtml = outdoorWeather
+      ? `
+        <div class="sensor-val">${outdoorWeather.temp}°C • ${outdoorWeather.humidity}%</div>
+        <div class="sensor-sub">${weatherCodeLabel(outdoorWeather.code)} • Vento ${outdoorWeather.wind} km/h (${outdoorWeather.city})</div>
+      `
+      : loc
+        ? `<div class="sensor-val">...</div><div class="sensor-sub">Caricamento meteo ${loc.city}...</div>`
+        : `<div class="sensor-sub">Imposta la tua città per temperatura e umidità esterna gratis (Open-Meteo).</div>`;
+
+    box.innerHTML = `
+      <div class="sensor-grid">
+        <div class="sensor-tile">
+          <div class="sensor-label">Barometro Casa (Bosch)</div>
+          <div class="sensor-val">${p !== null ? `${p.toFixed(1)} hPa` : "--"}</div>
+          <div class="sensor-sub">${p !== null ? trendTxt : "In attesa sensore Xiaomi..."}</div>
+          ${renderPressureSparkline(s.pressureHistory)}
+        </div>
+        <div class="sensor-tile">
+          <div class="sensor-label">Luce Stanza (Sensore Lux)</div>
+          <div class="sensor-val">${lux !== null ? `${lux} lux` : "--"}</div>
+          <div class="sensor-sub">${luxTxt}</div>
+        </div>
+        <div class="sensor-tile">
+          <div class="sensor-label">Stato Xiaomi 11T Pro</div>
+          <div class="sensor-val">${batTxt}</div>
+          <div class="sensor-sub">${devTempTxt}</div>
+        </div>
+        <div class="sensor-tile">
+          <div class="sensor-label">Meteo Esterno (Open-Meteo)</div>
+          ${outHtml}
+        </div>
+      </div>
+    `;
+  }
 
   // Jump straight to Events when user taps a Push notification while app is open
   const onSwMessage = (ev) => {
@@ -589,6 +726,20 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
     if (fsTalkBtn) fsTalkBtn.classList.toggle("active", talkActive);
     if (fsTorchBtn) fsTorchBtn.classList.toggle("active", Boolean(cameraStatus.torchOn));
 
+    const avail = Array.isArray(cameraStatus.availableLenses) ? cameraStatus.availableLenses : null;
+    const activeLens = cameraStatus.activeLens || (cameraStatus.facingMode === "user" ? "front" : "main");
+    contentEl.querySelectorAll(".lens-pill").forEach((b) => {
+      const l = b.dataset.lens;
+      b.classList.toggle("active", l === activeLens);
+      if (avail) {
+        b.disabled = !avail.includes(l);
+        if (l === "ultrawide" && !avail.includes(l)) {
+          b.title = "Grandangolare non esposta da Android su questa ROM";
+        }
+      }
+    });
+    updateSensorsWidget();
+
     if (startBtn) {
       startBtn.textContent = liveActive ? "⏹️ Ferma Live" : "▶️ Avvia Diretta";
       startBtn.classList.toggle("btn-danger", liveActive);
@@ -645,6 +796,11 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
             <button class="live-tool-btn" id="btn-live-fs" title="Tutto schermo">⛶</button>
           </div>
         </div>
+        <div class="lens-bar" id="lens-bar">
+          <button class="lens-pill" data-lens="ultrawide">🔭 0.6x Grandangolo</button>
+          <button class="lens-pill active" data-lens="main">📷 1x Principale</button>
+          <button class="lens-pill" data-lens="front">🤳 Frontale</button>
+        </div>
         <div class="btn-grid">
           <button class="btn btn-primary" id="btn-live-toggle">▶️ Avvia Diretta</button>
           <button class="btn" id="btn-talk">🎙️ Parla (Intercom)</button>
@@ -652,8 +808,15 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
           <button class="btn" id="btn-remote-snap">📸 Scatta Foto</button>
           <button class="btn" id="btn-remote-torch">🔦 Flash OFF</button>
           <button class="btn" id="btn-remote-siren">🚨 Sirena</button>
-          <button class="btn" id="btn-remote-flip">🔄 Gira Camera</button>
         </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3>🌤️ Stazione Meteo & Sensori Casa</h3>
+          <button class="btn btn-sm" id="btn-set-weather-city">📍 Imposta Città</button>
+        </div>
+        <div id="sensors-widget"></div>
       </div>
     `;
 
@@ -864,13 +1027,38 @@ export function mountController(container, initialData, onSwitchMode, onLogout) 
       rt.send({ type: "cmd", action: "torch", value: !cameraStatus.torchOn });
     contentEl.querySelector("#btn-remote-siren").onclick = () =>
       rt.send({ type: "cmd", action: "siren", value: !cameraStatus.sirenOn });
-    contentEl.querySelector("#btn-remote-flip").onclick = () => {
-      rt.send({ type: "cmd", action: "switch_camera" });
-      toast("Cambio fotocamera...");
+    contentEl.querySelectorAll(".lens-pill").forEach((btn) => {
+      btn.onclick = () => {
+        if (!cameraStatus.online) return toast("Telecamera offline");
+        rt.send({ type: "cmd", action: "set_lens", value: btn.dataset.lens });
+        toast(`Cambio lente: ${btn.textContent.trim()}`);
+      };
+    });
+
+    contentEl.querySelector("#btn-set-weather-city").onclick = async () => {
+      const city = prompt("Inserisci la tua città (es. Milano, Roma, Napoli):");
+      if (!city || !city.trim()) return;
+      try {
+        const geoRes = await fetch(
+          `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city.trim())}&count=1&language=it&format=json`
+        );
+        const geo = await geoRes.json();
+        const best = geo?.results?.[0];
+        if (!best) return toast("Città non trovata");
+        localStorage.setItem(
+          "hs_weather_loc",
+          JSON.stringify({ lat: best.latitude, lon: best.longitude, city: best.name })
+        );
+        toast(`📍 Meteo impostato su ${best.name}`);
+        await fetchOutdoorWeather(true);
+      } catch (e) {
+        toast(`Errore ricerca città: ${e.message}`);
+      }
     };
 
     applyLiveTransform();
     updateLiveControlsState();
+    fetchOutdoorWeather();
     maybeAutoStartLive();
   }
 
