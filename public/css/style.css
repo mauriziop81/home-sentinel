@@ -374,6 +374,81 @@ code { background: var(--surface2); padding: 2px 6px; border-radius: 6px; color:
   margin-top: 8px;
   display: block;
 }
+
+/* Mobile portrait: maximize Live video area and shrink chrome/buttons */
+@media (max-width: 640px) {
+  .ctrl-shell {
+    padding: 8px 8px 24px;
+    gap: 7px;
+  }
+  .ctrl-header {
+    padding: 8px 10px;
+    border-radius: 12px;
+  }
+  .brand-logo { width: 28px; height: 28px; }
+  .brand-name { font-size: 14px; }
+  .brand-sub { font-size: 11px; }
+  .ctrl-header-right > span { display: none; }
+  .mode-bar { gap: 5px; }
+  .mode-pill {
+    padding: 7px 4px;
+    font-size: 12px;
+    border-radius: 10px;
+  }
+  .mode-hint { display: none; }
+  .tabs {
+    padding: 3px;
+    gap: 4px;
+    border-radius: 10px;
+  }
+  .tab {
+    padding: 7px 4px;
+    font-size: 12px;
+  }
+  .live-card { padding: 8px; }
+  .live-stage {
+    margin-bottom: 8px;
+    border-radius: 10px;
+    aspect-ratio: 4 / 3;
+  }
+  .live-overlay-badge,
+  .live-face-pill {
+    font-size: 10px;
+    padding: 3px 7px;
+    top: 6px;
+  }
+  .live-overlay-badge { left: 6px; max-width: 54%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .live-face-pill { right: 6px; max-width: 40%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .live-toolbar {
+    padding: 3px 6px;
+    gap: 4px;
+    bottom: 6px;
+  }
+  .live-tool-btn {
+    height: 28px;
+    min-width: 28px;
+    padding: 0 7px;
+    font-size: 12px;
+  }
+  .lens-bar {
+    gap: 5px;
+    margin-bottom: 6px;
+  }
+  .lens-pill {
+    padding: 6px 4px;
+    font-size: 11px;
+    border-radius: 8px;
+  }
+  .btn-grid {
+    grid-template-columns: repeat(3, 1fr);
+    gap: 6px;
+  }
+  .btn-grid .btn {
+    padding: 8px 4px;
+    font-size: 11px;
+    border-radius: 9px;
+  }
+}
 .btn-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; }
 
 /* Events */
